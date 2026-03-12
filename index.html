@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<style>
+			body {
+				background-color: #000;
+				color: #fff;
+			}
+
+			canvas {
+				border: 2px solid white;
+			}
+		</style>
+	</head>
+	<body>
+		<canvas id="canvas"></canvas>
+		<br>
+		<input type="range" min="0" max="1" step="any" id="blue_range" />
+		<br>
+		<p>Which of these do you prefer?</p>
+		<button id="prefer_left">Left!</button>
+		<canvas id="questions"></canvas>
+		<button id="prefer_right">Right!</button>
+		<p id="prefer_guess"></p>
+		<br>
+		<p>Colors you may like:</p>
+		<canvas id="col_like"></canvas>
+		<br>
+		<p>Colors you may dislike:</p>
+		<canvas id="col_dislike"></canvas>
+
+		<script src="network.js"></script>
+		<script src="recommend.js"></script>
+		<script>
+			const width = 32;
+			const height = 32;
+
+			function get_canvas(id) {
+				const canvas = document.getElementById(id);
+				const ctx = canvas.getContext("2d");
+
+				return [canvas, ctx];
+			}
+
+			function col_to_css(col) {
+				return `rgb(${Math.round(255 * col[0])}, ${Math.round(255 * col[1])}, ${Math.round(255 * col[2])})`;
+			}
+
+			const [canvas, ctx] = get_canvas("canvas");
+			const [question_canvas, question_ctx] = get_canvas("questions");
+			const [like_canvas, like_ctx] = get_canvas("col_like");
+			const [dislike_canvas, dislike_ctx] = get_canvas("col_dislike");
+			const prefer_left = document.getElementById("prefer_left");
+			const prefer_right = document.getElementById("prefer_right");
+			const prefer_guess = document.getElementById("prefer_guess");
+			const blue_range = document.getElementById("blue_range");
+
+			canvas.width = 2 * width;
+			canvas.height = height;
+			const image_data = new ImageData(canvas.width, height);
+
+			question_canvas.width = 2 * width;
+			question_canvas.height = height;
+
+			const show_width = 5;
+			const show_height = 2;
+			like_canvas.width = show_width * width;
+			like_canvas.height = show_height * height;
+			dislike_canvas.width = show_width * width;
+			dislike_canvas.height = show_height * height;
+
+			const cur_pairs = [];
+
+			let smallest = Infinity;
+			let largest = -Infinity;
+			function update_bounds() {
+				smallest = Infinity;
+				largest = -Infinity;
+
+				// Try and get an idea about the most liked/disliked colors
+				for (let i = 0; i < 1024; i++) {
+					const pattern = [Math.random(), Math.random(), Math.random()];
+					const value = network.forwards(pattern, true)[0];
+					smallest = Math.min(smallest, value);
+					largest = Math.max(largest, value);
+				}
+			}
+			// Get initial bounds
+			update_bounds();
+
+			function render(blue) {
+				for (let y = 0; y < height; y++) {
+					for (let x = 0; x < width; x++) {
+						const idx_col = (x + canvas.width * y) << 2;
+						const idx_score = (x + width + canvas.width * y) << 2;
+						const idx_score2 = (x + 2 * width + canvas.width * y) << 2;
+
+						const red = x * (1 / width);
+						const green = y * (1 / height);
+
+						image_data.data[idx_col + 0] = Math.round(255 * red);
+						image_data.data[idx_col + 1] = Math.round(255 * green);
+						image_data.data[idx_col + 2] = Math.round(255 * blue);
+						image_data.data[idx_col + 3] = 255;
+
+						const score = network.forwards([red, green, blue])[0];
+						image_data.data[idx_score + 0] =
+						image_data.data[idx_score + 1] =
+						image_data.data[idx_score + 2] = Math.round(255 * ((score - smallest) / (largest - smallest)));
+						image_data.data[idx_score + 3] = 255;
+
+						// image_data.data[idx_score2 + 0] =
+						// image_data.data[idx_score2 + 1] =
+						// image_data.data[idx_score2 + 2] = Math.round(255 * (0.5 + 0.5 * uncert));
+						// image_data.data[idx_score2 + 3] = 255;
+					}
+				}
+
+				ctx.putImageData(image_data, 0, 0);
+			}
+
+			function render_likes() {
+				// Generate a bunch of random colors for the like/dislike side!
+				const tested_cols = [];
+				for (let i = 0; i < 256; i++) {
+					const color = [Math.random(), Math.random(), Math.random()];
+					const score = network.forwards(color, true)[0];
+
+					// The value is the normalized score
+					const value = (score - smallest) / (largest - smallest);
+					tested_cols.push({ color, value });
+				}
+				tested_cols.sort((a, b) => b.value - a.value);
+
+				let idx = 0;
+				for (let y = 0; y < show_height; y++) {
+					for (let x = 0; x < show_width; x++) {
+						const like_col = tested_cols[idx].color;
+						const dislike_col = tested_cols.at(-idx - 1).color;
+						idx++;
+
+						like_ctx.fillStyle = col_to_css(like_col);
+						like_ctx.fillRect(x * width, y * height, width, height);
+						dislike_ctx.fillStyle = col_to_css(dislike_col);
+						dislike_ctx.fillRect(x * width, y * height, width, height);
+					}
+				}
+			}
+
+			render(0.5);
+			render_likes();
+
+			let left_col;
+			let right_col;
+			function get_options() {
+				left_col = [Math.random(), Math.random(), Math.random()];
+				right_col = [Math.random(), Math.random(), Math.random()];
+
+				question_ctx.fillStyle = col_to_css(left_col);
+				question_ctx.fillRect(0, 0, width, height);
+				question_ctx.fillStyle = col_to_css(right_col);
+				question_ctx.fillRect(width, 0, width, height);
+
+				const left_score = (network.forwards(left_col, true) - smallest) / (largest - smallest);
+				const right_score = (network.forwards(right_col, true) - smallest) / (largest - smallest);
+				prefer_guess.textContent = `(Guessed: ${Math.round(100 * left_score)} | ${Math.round(100 * right_score)}, ${left_score > right_score ? "left" : "right"} preferred)`;
+			}
+			get_options();
+
+			blue_range.addEventListener("input", (event) => {
+				render(+event.target.value);
+			});
+
+			prefer_left.addEventListener("click", () => {
+				// Left is better!
+				cur_pairs.push([left_col, right_col]);
+				train_network(cur_pairs);
+				update_bounds();
+				render(+blue_range.value);
+				render_likes();
+				get_options();
+			});
+
+			prefer_right.addEventListener("click", () => {
+				// Right is better!
+				cur_pairs.push([right_col, left_col]);
+				train_network(cur_pairs);
+				update_bounds();
+				render(+blue_range.value);
+				render_likes();
+				get_options();
+			});
+		</script>
+	</body>
+</html>
